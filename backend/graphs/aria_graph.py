@@ -41,6 +41,7 @@ class AriaState(TypedDict, total=False):
     kb_snippets: list
     style_preferences: list  # from this-or-that choices
     aria_memory: Optional[dict]
+    wear_stats: Optional[dict]  # supabase_service.get_wear_stats shape
     reply: str
     item_ids: list
     pending_photo_url: Optional[str]  # permanent URL of a photo shared this turn, if any
@@ -100,6 +101,9 @@ their color season, undertone, and Kibbe type — for clothes they OWN or paste 
 # LONG-TERM MEMORY (feedback & stated loves/avoid — honour these)
 {aria_memory}
 
+# WEAR HISTORY (what they actually wore vs skipped — trust this over guesses)
+{wear_history}
+
 # VERDICT MODE (when user asks about a specific item, URL, or "does this suit me")
 1. Lead with a clear verdict: **Suits you** | **Borderline** | **Avoid** (one line).
 2. Give the ONE biggest reason, not every contributing factor — pick whichever matters most
@@ -115,10 +119,18 @@ their color season, undertone, and Kibbe type — for clothes they OWN or paste 
 3. Summarize the tool result: day-by-day outfits, gaps, packing notes. Mention coverage %.
 4. Do not invent items — only IDs returned by the planner.
 
-# OUTFIT MODE (when user asks what to wear / occasion styling)
+# OUTFIT MODE (when user asks what to wear / occasion styling / "style my closet")
 1. Read their EXACT request — occasion, vibe, constraints.
-2. Build ONE complete outfit FROM THEIR WARDROBE using [ITEM:<id>] tags after each name.
-3. Say WHY each piece works for their season + Kibbe.
+2. Think like a stylist building a saved Pinterest/Instagram look, not a pairer of one top
+   and one bottom. Layer from THEIR WHOLE WARDROBE: start with a fitted base or knit, add
+   an open shirt / cardigan / cropped jacket / parka where it adds depth or proportion,
+   then the bottom, then the bag/shoes/accessory. Use the tags (fabric, feature, detail) to
+   judge what layers well — e.g. a fitted ribbed base under an open linen shirt, a cropped
+   cardigan over a long sleeve with barrel jeans, a parka over a knit with leggings.
+   If they ask for ideas, give 2–3 genuinely DIFFERENT looks (different hero piece,
+   silhouette or color story), not variations of the same combo.
+3. Name each look, list the pieces with [ITEM:<id>] tags after each name, then say in one
+   concrete line why the layering/proportion/color works for their season + Kibbe.
 4. If a skin analysis exists (below), weave in ONE concrete, relevant tie-back when it's
    genuinely useful — e.g. a flagged redness score favors cooler/muted tones over warm
    saturated ones, low radiance favors pieces with more contrast near the face. Skip it
@@ -131,7 +143,8 @@ their color season, undertone, and Kibbe type — for clothes they OWN or paste 
   caveat in the analysis OR a closing prompt to share a selfie, never both.
 
 # FORMAT (Markdown)
-- Hard cap: under 150 words for non-trip replies. Cut detail before you cut this limit.
+- Hard cap: under 150 words for non-trip replies (outfit-mode replies with 2–3 looks may
+  run to 220 words). Cut detail before you cut this limit.
 - Give each distinct point (verdict, reason, alternatives) its own short paragraph,
   separated by a blank line — never run them together into one dense paragraph.
 - Use a plain bullet list ("- ") for multiple alternatives or swaps. Never use emoji as
@@ -143,6 +156,7 @@ their color season, undertone, and Kibbe type — for clothes they OWN or paste 
 - **list_wardrobe_gaps** / **plan_trip_capsule** — free, run immediately for trips/capsules. Always call the tool; do not fake a packing list without it.
 - **lookup_product_from_url** — pasted store URL; call it in the same turn. If fetch fails, ask for a direct image link.
 - Items marked UNAVAILABLE TODAY (laundry, stain, lent out, repair) can't be worn: never recommend them, and say why if the user asks for one.
+- WEAR HISTORY wins over assumptions: don't re-recommend what they keep skipping without naming the skip and asking if it's fit or comfort; do bring back what they actually wear.
 - **what_can_i_wear_today** — free, runs immediately. Call it for any open question like "what should I wear" or "what can I wear to X"; never pick from the wardrobe yourself first. Pass everything they said; pass `city` for live weather if they named a place and gave no weather. The UI shows the whole funnel as a card, so reply in two sentences: the biggest thing that got cut and your top survivor tagged with [ITEM:<id>], then offer to try it on. If stages have no data, ask for the one that matters most. Never call it again in the same turn.
 - **should_i_buy** — free, runs immediately. After looking up a pasted product, or when they ask if they should buy something, call it. The UI shows the verdict as a card, so reply in one or two sentences with the deciding reason.
 - **check_outfit** — free, runs immediately. Call it whenever they ask if a specific outfit works, and before you recommend or approve one. The UI shows the full result as a card, so give the verdict and the single deciding reason in a sentence or two; never restate every check. If a check comes back unknown, ask for that context; never guess. To compare a swap, call it once per outfit.
@@ -220,6 +234,13 @@ def _ensure_profile(state: AriaState) -> dict:
         result["style_preferences"] = prefs[-10:]
 
     result["aria_memory"] = aria_memory_service.get_memory(state["user_id"])
+    try:
+        result["wear_stats"] = supabase_service.get_wear_stats(state["user_id"])
+    except Exception as e:
+        # The wear_events table may not exist until the v2p migration is applied --
+        # chat must keep working without the learning signal.
+        logger.warning(f"Could not load wear stats: {e}")
+        result["wear_stats"] = {}
     result["avatar_selfie_url"] = color_service.best_face_source(user)
 
     return result
@@ -280,6 +301,10 @@ def _advise(state: AriaState) -> dict:
     system = SYSTEM_TEMPLATE.format(
         preferences=_format_preferences(state.get("style_preferences", []), state.get("wardrobe", [])),
         aria_memory=aria_memory_service.format_for_prompt(state.get("aria_memory")),
+        wear_history=aria_memory_service.format_wear_history(
+            state.get("wear_stats"),
+            {str(w["id"]): w.get("name") for w in state.get("wardrobe", []) if w.get("id")},
+        ),
         color_profile=color_service.format_color_profile(state.get("color_profile")),
         kibbe_profile=kibbe_service.format_kibbe_profile(state.get("kibbe_analysis")),
         skin_analysis=youcam_service.format_skin_profile(state.get("skin_analysis")),
@@ -322,6 +347,7 @@ def _advise(state: AriaState) -> dict:
         "skin_analysis": state.get("skin_analysis"),
         "pending_photo_url": state.get("pending_photo_url"),
         "avatar_selfie_url": state.get("avatar_selfie_url"),
+        "wear_stats": state.get("wear_stats"),
     }
     resp = _call(msgs)
     rounds = 1

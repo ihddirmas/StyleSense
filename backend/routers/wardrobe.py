@@ -96,9 +96,15 @@ async def get_outfit_suggestions(user = Depends(current_user)):
     kibbe_type = (row.get("kibbe_analysis") or {}).get("kibbe_type")
     kibbe_ref = kibbe_service.get_type_reference(kibbe_type) if kibbe_type else None
 
+    try:
+        wear_stats = supabase_service.get_wear_stats(user["id"])
+    except Exception as e:  # wear_events table may not exist before its migration
+        logger.warning(f"outfit-suggestions wear stats failed for {user['id']}: {e}")
+        wear_stats = {}
+
     loop = asyncio.get_event_loop()
     suggestions = await loop.run_in_executor(
-        None, outfit_combo_service.build_outfit_suggestions, items, color_profile, kibbe_ref
+        None, outfit_combo_service.build_outfit_suggestions, items, color_profile, kibbe_ref, wear_stats
     )
     return {"suggestions": suggestions}
 

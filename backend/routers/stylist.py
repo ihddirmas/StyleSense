@@ -15,6 +15,7 @@ from models.schemas import (
     StylistChatResponse,
     StylistFeedbackRequest,
     StylistVerdictRequest,
+    WearEventRequest,
     LookCheckRequest,
     StylistWardrobeDetectRequest,
     StylistWardrobeDetectResponse,
@@ -205,6 +206,53 @@ async def get_aria_memory(user=Depends(current_user)):
     return {"memory": aria_memory_service.get_memory(user["id"])}
 
 
+VALID_WEAR_SOURCES = {"stylist_chat", "outfit_suggestion", "today_funnel", "tryon"}
+
+
+@router.post("/wear-events")
+async def record_wear_event(req: WearEventRequest, user=Depends(current_user)):
+    """Record what the user actually did with a recommendation (wore / skipped /
+    loved / disliked). Append-only fact; get_wear_stats turns it into ranking
+    signal counted in distinct days. Ownership of item ids and outfit id is enforced."""
+    await check_rate_limit_async(user["id"], "wear_events", limit=30, window_seconds=60)
+    owned = {str(it["id"]) for it in supabase_service.get_wardrobe_items(user["id"]) if it.get("id")}
+    foreign = [i for i in req.item_ids if str(i) not in owned]
+    if foreign:
+        raise HTTPException(400, "Some items aren't in your wardrobe.")
+    outfit_id = req.outfit_id or None
+    if outfit_id and outfit_id not in {str(o["id"]) for o in supabase_service.get_outfits(user["id"])}:
+        raise HTTPException(400, "That outfit isn't one of yours.")
+    row = supabase_service.insert_wear_event(
+        user["id"],
+        item_ids=[str(i) for i in req.item_ids],
+        event=req.event,
+        source=req.source if req.source in VALID_WEAR_SOURCES else "stylist_chat",
+        outfit_id=outfit_id,
+        note=req.note,
+    )
+    analytics_service.capture(user["id"], "wear_event_recorded", {
+        "event": req.event,
+        "item_count": len(req.item_ids),
+        "source": (req.source or "stylist_chat"),
+    })
+    return {"ok": True, "event": row["event"], "item_ids": row["item_ids"]}
+
+
+@router.get("/wear-stats")
+async def get_wear_stats(user=Depends(current_user)):
+    """Per-item wear history (distinct days worn / skipped, last worn), joined
+    to real wardrobe names and sorted by strongest signal first."""
+    stats = supabase_service.get_wear_stats(user["id"])
+    names = {str(w["id"]): w.get("name") for w in supabase_service.get_wardrobe_items(user["id"]) if w.get("id")}
+    items = [
+        {"id": iid, "name": names.get(iid), **s}
+        for iid, s in stats.items()
+        if iid in names  # item may have been deleted from the wardrobe
+    ]
+    items.sort(key=lambda i: (i["worn_days"] + i["skipped_days"], i["worn_days"]), reverse=True)
+    return {"items": items}
+
+
 @router.get("/insight")
 async def get_style_insight(user = Depends(current_user)):
     wardrobe = supabase_service.get_wardrobe_items(user["id"])
@@ -238,8 +286,15 @@ async def get_opening_note(user = Depends(current_user)):
     kibbe_ref = kibbe_service.get_type_reference(kibbe_type) if kibbe_type else None
 
     try:
+        wear_stats = supabase_service.get_wear_stats(user["id"])
+    except Exception as e:
+        # wear_events may not exist until the v2p migration is applied -- the
+        # opening note must still render.
+        logger.warning(f"opening-note wear stats failed for {user['id']}: {e}")
+        wear_stats = {}
+    try:
         suggestions = await _run_blocking(
-            outfit_combo_service.build_outfit_suggestions, wardrobe, color_profile, kibbe_ref
+            outfit_combo_service.build_outfit_suggestions, wardrobe, color_profile, kibbe_ref, wear_stats
         )
     except Exception as e:
         logger.warning(f"opening-note outfit suggestion failed for {user['id']}: {e}")

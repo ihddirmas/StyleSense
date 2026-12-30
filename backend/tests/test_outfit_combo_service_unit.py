@@ -10,7 +10,19 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from services.outfit_combo_service import generate_candidate_combos
+from services.outfit_combo_service import (
+    ROLE_ACCESSORY,
+    ROLE_BASE,
+    ROLE_BOTTOM,
+    ROLE_MID,
+    ROLE_OUTER,
+    ROLE_SHIRT,
+    _compose_looks,
+    _fallback_caption,
+    generate_candidate_combos,
+    generate_layered_looks,
+    outfit_role,
+)
 
 
 WINTER_PROFILE = {
@@ -111,3 +123,111 @@ def test_kibbe_ref_is_optional_and_leaves_color_only_score_unchanged():
     combos_without = generate_candidate_combos(items, WINTER_PROFILE)
     combos_with_none = generate_candidate_combos(items, WINTER_PROFILE, None)
     assert combos_without[0]["score"] == combos_with_none[0]["score"] == 2
+
+
+# ─────────────────────── layered look engine ─────────────────────── #
+
+def _layered_wardrobe():
+    return [
+        _item("t1", "Ribbed Halter Bra Top", "tops", "black"),
+        _item("t2", "Souffle Yarn Crew Sweater", "tops", "wine"),
+        _item("t3", "Linen Blend Open Collar Shirt", "tops", "beige"),
+        _item("t4", "HEATTECH Long Sleeve Crew", "tops", "navy"),
+        _item("b1", "Baggy Barrel Leg Jeans", "bottoms", "dark gray"),
+        _item("b2", "Smart Flare Pants", "bottoms", "dark brown"),
+        _item("b3", "Linen Blend Skort", "bottoms", "dark brown"),
+        _item("o1", "Reversible Parka", "outerwear", "purple"),
+        _item("o2", "Zip Up Short Jacket", "outerwear", "beige"),
+        _item("o3", "Fleece Full-Zip Jacket", "outerwear", "wine"),
+        _item("m1", "Souffle Yarn Short Cardigan", "outerwear", "olive"),
+        _item("a1", "Round Mini Shoulder Bag", "accessories", "beige"),
+    ]
+
+
+def test_outfit_role_classifies_layers_and_base():
+    by_id = {it["id"]: it for it in _layered_wardrobe()}
+    assert outfit_role(by_id["t1"]) == ROLE_BASE
+    assert outfit_role(by_id["t2"]) == "knit"
+    assert outfit_role(by_id["t3"]) == ROLE_SHIRT
+    assert outfit_role(by_id["o1"]) == ROLE_OUTER
+    assert outfit_role(by_id["m1"]) == ROLE_MID
+    assert outfit_role(by_id["b1"]) == ROLE_BOTTOM
+    assert outfit_role(by_id["a1"]) == ROLE_ACCESSORY
+
+
+def test_layered_looks_include_outerwear_and_mid_layers_over_a_base():
+    items = [
+        _item("t1", "Ribbed Bra Top", "tops", "black"),
+        _item("t2", "HEATTECH Long Sleeve Crew", "tops", "navy"),
+        _item("b1", "Baggy Barrel Leg Jeans", "bottoms", "dark gray"),
+        _item("o1", "Reversible Parka", "outerwear", "purple"),
+        _item("m1", "Souffle Yarn Short Cardigan", "outerwear", "olive"),
+    ]
+    looks = generate_layered_looks(items, None, None, None, limit=5)
+    assert looks
+    role_sets = [{outfit_role(i) for i in look["items"]} for look in looks]
+    assert any(ROLE_OUTER in rs for rs in role_sets)
+    assert any(ROLE_MID in rs for rs in role_sets)
+    # Every layered look still has a bottom and no top+outer-only look.
+    for look, rs in zip(looks, role_sets):
+        assert ROLE_BOTTOM in rs
+        if ROLE_OUTER in rs or ROLE_MID in rs:
+            assert ROLE_BASE in rs or "knit" in rs or ROLE_SHIRT in rs
+
+
+def test_layered_looks_attach_accessory_and_best_shoe():
+    items = _layered_wardrobe() + [
+        _item("s1", "Mustard heels", "shoes", "mustard"),
+        _item("s2", "Emerald flats", "shoes", "emerald"),
+    ]
+    looks = generate_layered_looks(items, WINTER_PROFILE, None, None, limit=3)
+    assert looks
+    for look in looks:
+        roles = [outfit_role(i) for i in look["items"]]
+        assert ROLE_ACCESSORY in roles
+        names = {i["name"] for i in look["items"]}
+        assert "Emerald flats" in names
+        assert "Mustard heels" not in names
+
+
+def test_layered_looks_are_diverse_across_hero_pieces():
+    looks = generate_layered_looks(_layered_wardrobe(), None, None, None, limit=5)
+    assert len(looks) == 5
+    hero_ids = []
+    for look in looks:
+        hero = next(
+            (str(i["id"]) for i in look["items"] if outfit_role(i) in (ROLE_BASE, ROLE_SHIRT, "knit")),
+            None,
+        )
+        hero_ids.append(hero)
+    # First pass uses each hero once (4 heroes); only the 5th look may repeat one.
+    assert len(set(hero_ids[:4])) == 4
+    assert max(hero_ids.count(h) for h in hero_ids) <= 2
+
+
+def test_compose_looks_deduplicates_item_sets():
+    items = [
+        _item("t1", "Ribbed Bra Top", "tops", "black"),
+        _item("b1", "Baggy Barrel Leg Jeans", "bottoms", "dark gray"),
+        _item("o1", "Reversible Parka", "outerwear", "purple"),
+    ]
+    candidates = _compose_looks(items, None, None, None)
+    keys = [tuple(sorted(i["id"] for i in c["items"])) for c in candidates]
+    assert len(keys) == len(set(keys))
+
+
+def test_layered_caption_mentions_layer_and_has_grammar():
+    items = [
+        _item("t1", "Ribbed Bra Top", "tops", "black"),
+        _item("b1", "Baggy Barrel Leg Jeans", "bottoms", "dark gray"),
+        _item("o1", "Reversible Parka", "outerwear", "purple"),
+    ]
+    caption = _fallback_caption(items)
+    assert "Reversible Parka over the Ribbed Bra Top" in caption
+    assert "keep the" in caption
+    assert "keeps the" not in caption or "clean pairing" in caption
+
+
+def test_layered_looks_empty_when_no_complete_look():
+    items = [_item("o1", "Reversible Parka", "outerwear", "purple")]
+    assert generate_layered_looks(items, None, None, None) == []

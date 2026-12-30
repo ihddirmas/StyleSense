@@ -103,20 +103,28 @@ def _run_stage(check: str, remaining: list[dict]) -> tuple[dict, list[dict]]:
     return stage, kept
 
 
-def _score(result: dict) -> tuple:
+def _score(result: dict, wear_stats: Optional[dict] = None) -> tuple:
     statuses = [c["status"] for c in result["checks"]]
     warns = statuses.count(look_check.WARN)
     passes = statuses.count(look_check.PASS)
+    worn = skipped = 0
+    if wear_stats:
+        for item in result["_combo"]:
+            stats = wear_stats.get(str(item.get("id"))) or {}
+            if stats.get("worn_days"):
+                worn += 1
+            if (stats.get("skipped_days") or 0) >= 2:
+                skipped += 1
     # Stable last key so ties don't depend on input order.
-    return (warns, -passes, "|".join(sorted(i["id"] for i in result["_combo"])))
+    return (warns, -worn, skipped, -passes, "|".join(sorted(i["id"] for i in result["_combo"])))
 
 
 def _main_piece(result: dict) -> Optional[str]:
     return next((i["id"] for i in result["_combo"] if (i.get("category") or "").lower() in ("tops", "dresses")), None)
 
 
-def _pick_survivors(remaining: list[dict]) -> list[dict]:
-    ranked = sorted(remaining, key=_score)
+def _pick_survivors(remaining: list[dict], wear_stats: Optional[dict] = None) -> list[dict]:
+    ranked = sorted(remaining, key=lambda r: _score(r, wear_stats))
     picked, used = [], set()
     for result in ranked:
         main = _main_piece(result)
@@ -153,6 +161,7 @@ def eliminate(
     raining: Optional[bool] = None,
     walk_minutes: Optional[int] = None,
     transport: Optional[str] = None,
+    wear_stats: Optional[dict] = None,
 ) -> dict:
     """Returns {total_combos, checked_combos, stages, survivors, survivor_count,
     missing_context, measured_skin, garment_colors_measured}."""
@@ -178,7 +187,7 @@ def eliminate(
         "total_combos": total,
         "checked_combos": len(results),
         "stages": stages if results else [],
-        "survivors": [_present(r) for r in _pick_survivors(remaining)],
+        "survivors": [_present(r) for r in _pick_survivors(remaining, wear_stats)],
         "survivor_count": len(remaining),
         "missing_context": [s["check"] for s in stages if s["status"] == "no_data"] if results else [],
         "measured_skin": any(r["measured_skin"] for r in results),
