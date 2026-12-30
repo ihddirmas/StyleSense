@@ -214,6 +214,16 @@ class StylistVerdictRequest(BaseModel):
     item_ids: List[str]
 
 
+class WearEventRequest(BaseModel):
+    """What the user actually did with a recommendation -- the learning signal
+    behind ranking (distinct-day counted server-side)."""
+    item_ids: List[str] = Field(min_length=1, max_length=8)
+    event: Literal["wore", "skipped", "loved", "disliked"]
+    source: Optional[str] = None  # stylist_chat | outfit_suggestion | today_funnel | tryon
+    outfit_id: Optional[str] = None
+    note: Optional[str] = Field(default=None, max_length=240)
+
+
 class WardrobeStatusRequest(BaseModel):
     # "available" clears any status; the rest are read by look_check_service.
     status: Literal["available", "laundry", "needs_iron", "stain", "lent", "repair"]

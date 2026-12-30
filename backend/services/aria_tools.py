@@ -602,6 +602,7 @@ async def execute_readonly_tool(name: str, tool_input: dict, ctx: Optional[dict]
             raining=raining,
             walk_minutes=tool_input.get("walk_minutes"),
             transport=tool_input.get("transport"),
+            wear_stats=ctx.get("wear_stats"),
         )
         has_weather = temp_c is not None or raining is not None
         return {

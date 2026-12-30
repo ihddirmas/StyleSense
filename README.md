@@ -4,6 +4,11 @@
 
 > Built for the **AWS + Runway AI Hackathon** · May–June 2026
 
+> **Stylist brain README (start here for the recommendation system):**
+> [docs/STYLIST_BRAIN.md](docs/STYLIST_BRAIN.md) — what is already built, what
+> still needs building, and every design decision with its reason, written for a
+> junior backend engineer with no prior agentic/ML knowledge.
+
 ## Live deployment (`master`)
 
 | Service | URL |

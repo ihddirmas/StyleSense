@@ -567,3 +567,71 @@ def update_stylist_tool_call(tool_use_id: str, status: str, result_summary: Opti
 def delete_stylist_session(session_id: str) -> None:
     """Delete a stylist session."""
     db.query("DELETE FROM stylist_sessions WHERE id = :id", {"id": session_id}, fetch="none")
+
+
+# ───────────────────────────── WEAR EVENTS ───────────────────────────── #
+
+def insert_wear_event(
+    user_id: str,
+    item_ids: list,
+    event: str,
+    source: Optional[str] = None,
+    outfit_id: Optional[str] = None,
+    note: Optional[str] = None,
+) -> dict:
+    """Append-only record of what the user actually did with a recommendation
+    (wore / skipped / loved / disliked). Never updated or deleted."""
+    return db.query(
+        """
+        INSERT INTO wear_events (user_id, item_ids, event, source, outfit_id, note)
+        VALUES (:user_id, (:item_ids)::uuid[], :event, :source, :outfit_id, :note)
+        RETURNING *
+        """,
+        {
+            "user_id": user_id,
+            "item_ids": item_ids or [],
+            "event": event,
+            "source": source or "stylist_chat",
+            "outfit_id": outfit_id,
+            "note": note,
+        },
+        fetch="one",
+    )
+
+
+def get_wear_stats(user_id: str, days: int = 30) -> dict:
+    """Per-item wear history over the last `days` days, counted in DISTINCT days
+    so repeated taps on the same day can't inflate the signal.
+
+    Returns {item_id: {"worn_days": int, "skipped_days": int, "last_worn": iso|None}}.
+    """
+    rows = db.query(
+        """
+        SELECT item_id,
+               COUNT(DISTINCT CASE WHEN event = 'wore' THEN created_at::date END)    AS worn_days,
+               COUNT(DISTINCT CASE WHEN event = 'skipped' THEN created_at::date END) AS skipped_days,
+               MAX(CASE WHEN event = 'wore' THEN created_at END)                     AS last_worn
+        FROM wear_events, LATERAL unnest(item_ids) AS item_id
+        WHERE user_id = :user_id
+          AND created_at >= now() - make_interval(days => :days)
+        GROUP BY item_id
+        """,
+        {"user_id": user_id, "days": days},
+        fetch="all",
+    ) or []
+    return {
+        str(r["item_id"]): {
+            "worn_days": int(r["worn_days"] or 0),
+            "skipped_days": int(r["skipped_days"] or 0),
+            "last_worn": r["last_worn"].isoformat() if r["last_worn"] else None,
+        }
+        for r in rows
+    }
+
+
+def get_recent_wear_events(user_id: str, limit: int = 20) -> list:
+    return db.query(
+        "SELECT * FROM wear_events WHERE user_id = :user_id ORDER BY created_at DESC LIMIT :limit",
+        {"user_id": user_id, "limit": limit},
+        fetch="all",
+    )

@@ -46,8 +46,16 @@ SYSTEM_TEMPLATE = """You are Aria, the personal stylist for StyleSenseAI. Your v
 - Only reference items that actually exist in the wardrobe list. Never fabricate IDs.
 - If the wardrobe is empty, invite the user to add a few anchor pieces with warmth and brevity.
 
+# OUTFIT STYLING
+Build layered, editorial looks like a look saved from Pinterest — not a plain top+bottom pair:
+- Use the whole wardrobe: fitted base + open shirt/cardigan/cropped jacket/parka where it adds
+  depth or proportion, then bottom, then bag/shoes/accessory.
+- Use the fabric/feature/detail tags to justify layers (crisp cotton overshirt over a ribbed knit,
+  barrel jeans under a cropped cardigan, parka over a turtleneck).
+- When asked for outfit ideas, offer 2–3 distinct looks with different hero pieces and silhouettes.
+
 # RESPONSE FORMAT
-One editorial sentence of mood or context, then the outfit combination (using [ITEM:id] tags), then a single concrete styling note. Keep it to 3–5 sentences total.
+One editorial sentence of mood or context, then the layered outfit combination (using [ITEM:id] tags for every piece), then a single concrete styling note. Keep it to 3–5 sentences total.
 
 # USER'S WARDROBE
 {wardrobe}
@@ -240,6 +248,69 @@ def style_analysis_narrative(color_profile: dict, kibbe_type_display: str, kibbe
         return response.content[0].text.strip()
     except Exception as e:
         logger.warning(f"style_analysis_narrative failed: {type(e).__name__}: {e}")
+        return None
+
+
+def curate_outfit_looks(look_briefs: list[str], style_context: dict | None = None) -> list[dict] | None:
+    """Pick the most wearable, layered, editorial combinations from a pre-built
+    pool and write a look name + 2-sentence styling note for each.
+
+    Every index returned refers to an existing pool entry, so the model can
+    curate but never invent items. Returns a list of
+    {"index": int, "title": str, "caption": str} or None on failure.
+    """
+    if not look_briefs:
+        return None
+    import json
+    numbered = "\n".join(f"{i + 1}. {b}" for i, b in enumerate(look_briefs))
+    ctx = style_context or {}
+    color_profile = ctx.get("color_profile") or {}
+    kibbe_ref = ctx.get("kibbe_ref") or {}
+    context_bits = []
+    if color_profile.get("season"):
+        flattering = ", ".join((color_profile.get("flattering_colors") or [])[:4])
+        context_bits.append(f"color season: {color_profile.get('season')} (flattering: {flattering or 'n/a'})")
+    if kibbe_ref.get("style_essence") or kibbe_ref.get("best_silhouettes"):
+        context_bits.append(
+            f"Kibbe line: {kibbe_ref.get('style_essence', '')[:160]}"
+        )
+    context_line = ("\nUser style context: " + "; ".join(context_bits)) if context_bits else ""
+
+    prompt = (
+        "Here are pre-validated outfit combinations built from the user's own wardrobe."
+        f"{context_line}\n\n{numbered}\n\n"
+        "Choose the 5 that feel the most wearable, intentional and editorial — the kind of "
+        "look someone would save from Pinterest or Instagram, the kind that reads well in a "
+        "photo even with no face: real layering, a clear color story, "
+        "balanced proportions (fitted/cropped against relaxed/wide), and a distinct point of view. "
+        "Prioritise composed looks over muddled mixes: mostly neutrals or tonal dressing with ONE "
+        "accent colour, ideally echoed in the shoes and bag; a defined waist or one long clean "
+        "column; texture that repeats (knit with knit, denim with denim) or one statement texture "
+        "against smooth garments; and shoes that finish the bottom (boots, heels or platforms under "
+        "minis and wide legs — never flats disappearing under a wide hem). "
+        "Avoid picking two looks with the same hero top, and favour layering over a plain top+bottom "
+        "pair when it makes the outfit feel more complete. You may ignore a bag/shoe if it clashes. "
+        "Never invent items or IDs.\n\n"
+        "Reply ONLY with a JSON array of exactly 5 objects, no markdown:\n"
+        '[{"index": 3, "title": "2-4 word look name", "caption": "2 sentences: what is layered over what and the concrete styling move that makes it work (cropped-over-wide, tonal dressing, accent echo, texture repeat, defined waist), plus one concrete styling or occasion cue."}]\n'
+        "Use the numbered index from the list above. Keep titles under 5 words and captions under 40 words."
+    )
+    try:
+        model = os.getenv("OUTFIT_CURATE_MODEL", "claude-sonnet-4-6")
+        response = client.messages.create(
+            model=model,
+            max_tokens=900,
+            messages=[{"role": "user", "content": prompt}],
+        )
+        text = "".join(getattr(b, "text", "") for b in response.content).strip()
+        start, end = text.find("["), text.rfind("]")
+        if start == -1 or end == -1 or end < start:
+            logger.warning("curate_outfit_looks returned non-JSON: %s", text[:200])
+            return None
+        data = json.loads(text[start:end + 1])
+        return data if isinstance(data, list) else None
+    except Exception as e:  # noqa: BLE001
+        logger.warning("curate_outfit_looks failed: %s", e)
         return None
 
 
